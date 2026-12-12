@@ -55,8 +55,8 @@ class DealHunterApp:
         self.deal_logger = DealLogger(LOG_DIR)
         self.browser_manager = BrowserManager(PROFILE_DIR)
         self.scrapers: dict[str, BaseScraper] = {
-            "olx": OlxScraper(self.db),
-            "tokopedia": TokopediaScraper(self.db),
+            "olx": OlxScraper(self.db, self.browser_manager),
+            "tokopedia": TokopediaScraper(self.db, self.browser_manager),
             "facebook": FacebookScraper(self.db, self.browser_manager),
             "threads": ThreadsScraper(self.db, self.browser_manager),
             "shopee": ShopeeScraper(self.db, self.browser_manager),

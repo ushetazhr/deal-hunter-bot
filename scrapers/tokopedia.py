@@ -1,9 +1,10 @@
-"""Tokopedia scraper (search API with newest-first ordering).
+"""Tokopedia scraper (authenticated browser, newest-first ordering).
 
-Tokopedia's public search API blocks plain HTTP clients with 403s in many
-cases, so this scraper uses the internal search endpoint with realistic
-browser headers and a 15s timeout. Responses are parsed defensively so API
-shape changes degrade to an empty result instead of a crash.
+Migrated from bare aiohttp: Tokopedia blocks plain HTTP clients with 403
+anti-bot pages, so the JSON payload is captured from the network response
+of the shared Playwright persistent context (scrapers/browser_manager.py).
+Responses are parsed defensively so API shape changes degrade to an empty
+result instead of a crash.
 """
 
 from __future__ import annotations
@@ -12,25 +13,29 @@ import asyncio
 import logging
 import random
 from typing import Any
-from urllib.parse import quote, urlencode
-
-import aiohttp
+from urllib.parse import urlencode
 
 from core.filters import extract_indonesian_price
-from scrapers.base import BaseScraper, UnifiedListing, browser_headers
+from scrapers.base import AuthExpiredError, BaseScraper, UnifiedListing
+from scrapers.browser_manager import BrowserManager
 
 logger = logging.getLogger(__name__)
 
-API_URL = "https://www.tokopedia.com/search"
+API_MARKER = "/search"
 PAGE_SIZE = 30
 
 
 class TokopediaScraper(BaseScraper):
     platform_name = "tokopedia"
 
-    def __init__(self, db: Any = None, timeout: float = 15.0) -> None:
+    def __init__(
+        self,
+        db: Any = None,
+        browser_manager: BrowserManager | None = None,
+    ) -> None:
         super().__init__(db)
-        self.timeout = timeout
+        self.browser_manager = browser_manager or BrowserManager()
+        self.timeout = 30.0
 
     async def search(self, keyword: str, rule: dict) -> list[UnifiedListing]:
         await asyncio.sleep(random.uniform(0.5, 2.0))
@@ -44,37 +49,57 @@ class TokopediaScraper(BaseScraper):
             "source": "unification",
             "st": "product",
         }
-        url = f"{API_URL}?{urlencode(params)}"
-        headers = browser_headers()
-        headers["Referer"] = (
-            f"https://www.tokopedia.com/search?q={quote(keyword)}"
-        )
-        headers["Accept"] = "application/json, text/plain, */*"
+        page_url = f"https://www.tokopedia.com/search?{urlencode(params)}"
 
-        try:
-            timeout = aiohttp.ClientTimeout(total=self.timeout)
-            async with aiohttp.ClientSession(
-                timeout=timeout, headers=headers
-            ) as session:
-                async with session.get(url) as response:
-                    if response.status in (401, 403, 429):
-                        logger.warning(
-                            "Tokopedia blocked (HTTP %s) for %r",
-                            response.status,
-                            keyword,
-                        )
-                        await self.record_health(
-                            "ERROR", f"HTTP {response.status} from search endpoint"
-                        )
-                        return []
-                    response.raise_for_status()
-                    payload = await response.json(content_type=None)
-        except Exception as exc:
-            logger.warning("Tokopedia search failed for %r: %s", keyword, exc)
-            await self.record_health("ERROR", f"search failed: {exc}")
-            return []
-
+        payload: Any = None
         listings: list[UnifiedListing] = []
+
+        async with self.browser_manager.lock:
+            page = await self.browser_manager.acquire_page()
+            try:
+
+                async def on_response(response) -> None:
+                    nonlocal payload
+                    resp_url = response.url or ""
+                    if "tokopedia.com" in resp_url and "/search" in resp_url:
+                        try:
+                            data = await response.json()
+                        except Exception:
+                            return
+                        if isinstance(data, dict) and (
+                            "data" in data or "result" in data
+                        ):
+                            payload = data
+
+                page.on("response", on_response)
+                await page.goto(page_url, wait_until="networkidle", timeout=60000)
+                await asyncio.sleep(2)
+                await BrowserManager.assert_not_login_wall(
+                    page, "log in", "masuk", "sign in"
+                )
+
+                if payload is None:
+                    # Fallback: fetch through the authenticated page context.
+                    payload = await page.evaluate(
+                        """async (u) => {
+                            const r = await fetch(u, {
+                                credentials: 'include',
+                                headers: {'Accept': 'application/json'}
+                            });
+                            return r.status === 200 ? await r.json() : null;
+                        }""",
+                        page_url,
+                    )
+            except AuthExpiredError as exc:
+                await self.record_health("AUTH_EXPIRED", str(exc))
+                raise
+            except Exception as exc:
+                logger.warning("Tokopedia search failed for %r: %s", keyword, exc)
+                await self.record_health("ERROR", f"search failed: {exc}")
+                return []
+            finally:
+                await page.close()
+
         products = self._extract_products(payload)
         for product in products:
             listing = self._to_listing(product)

@@ -1,4 +1,9 @@
-"""OLX Indonesia scraper (fast REST API, newest first)."""
+"""OLX Indonesia scraper (authenticated browser, newest first).
+
+Migrated from bare aiohttp: OLX serves an anti-bot HTML page to plain HTTP
+clients, so the JSON payload is captured from the network response of the
+shared Playwright persistent context (see scrapers/browser_manager.py).
+"""
 
 from __future__ import annotations
 
@@ -6,29 +11,32 @@ import asyncio
 import logging
 import random
 from typing import Any
-from urllib.parse import quote_plus
-
-import aiohttp
+from urllib.parse import quote_plus, urlencode
 
 from core.filters import extract_indonesian_price
-from scrapers.base import BaseScraper, UnifiedListing, browser_headers
+from scrapers.base import AuthExpiredError, BaseScraper, UnifiedListing
+from scrapers.browser_manager import BrowserManager
 
 logger = logging.getLogger(__name__)
 
-API_URL = "https://www.olx.co.id/api/relevance/v2/search"
+API_MARKER = "/api/relevance/v2/search"
 PAGE_SIZE = 30
 
 
 class OlxScraper(BaseScraper):
     platform_name = "olx"
 
-    def __init__(self, db: Any = None, timeout: float = 15.0) -> None:
+    def __init__(
+        self,
+        db: Any = None,
+        browser_manager: BrowserManager | None = None,
+    ) -> None:
         super().__init__(db)
-        self.timeout = timeout
+        self.browser_manager = browser_manager or BrowserManager()
+        self.timeout = 30.0
 
     async def search(self, keyword: str, rule: dict) -> list[UnifiedListing]:
-        jitter = random.uniform(0.5, 2.0)
-        await asyncio.sleep(jitter)
+        await asyncio.sleep(random.uniform(0.5, 2.0))
 
         params = {
             "query": keyword,
@@ -37,26 +45,50 @@ class OlxScraper(BaseScraper):
             "page": "1",
             "sort": "created_at_desc",
         }
-        url = f"{API_URL}?{__import__('urllib.parse', fromlist=['urlencode']).urlencode(params)}"
-        headers = browser_headers()
-        headers["Referer"] = (
-            f"https://www.olx.co.id/items/q-{quote_plus(keyword)}"
-        )
+        page_url = f"https://www.olx.co.id/items/q-{quote_plus(keyword)}"
+        api_url = f"https://www.olx.co.id{API_MARKER}?{urlencode(params)}"
 
-        try:
-            timeout = aiohttp.ClientTimeout(total=self.timeout)
-            async with aiohttp.ClientSession(
-                timeout=timeout, headers=headers
-            ) as session:
-                async with session.get(url) as response:
-                    response.raise_for_status()
-                    payload = await response.json(content_type=None)
-        except Exception as exc:
-            logger.warning("OLX search failed for %r: %s", keyword, exc)
-            await self.record_health("ERROR", f"search failed: {exc}")
-            return []
-
+        payload: Any = None
         listings: list[UnifiedListing] = []
+
+        async with self.browser_manager.lock:
+            page = await self.browser_manager.acquire_page()
+            try:
+
+                async def on_response(response) -> None:
+                    nonlocal payload
+                    if API_MARKER in (response.url or ""):
+                        try:
+                            payload = await response.json()
+                        except Exception:
+                            payload = None
+
+                page.on("response", on_response)
+                await page.goto(page_url, wait_until="domcontentloaded", timeout=60000)
+                await asyncio.sleep(2)
+                await BrowserManager.assert_not_login_wall(
+                    page, "log in", "masuk", "sign in"
+                )
+
+                if payload is None:
+                    # Fallback: fetch through the authenticated page context.
+                    payload = await page.evaluate(
+                        """async (u) => {
+                            const r = await fetch(u, {credentials: 'include'});
+                            return r.json();
+                        }""",
+                        api_url,
+                    )
+            except AuthExpiredError as exc:
+                await self.record_health("AUTH_EXPIRED", str(exc))
+                raise
+            except Exception as exc:
+                logger.warning("OLX search failed for %r: %s", keyword, exc)
+                await self.record_health("ERROR", f"search failed: {exc}")
+                return []
+            finally:
+                await page.close()
+
         items = payload.get("data") if isinstance(payload, dict) else None
         if not isinstance(items, list):
             items = []
