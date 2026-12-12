@@ -19,6 +19,8 @@ from core.database import Database
 from core.filters import evaluate_listing, extract_indonesian_price
 from core.logger import DealLogger
 from scrapers.base import UnifiedListing
+from scrapers.olx import OlxScraper
+from scrapers.tokopedia import TokopediaScraper
 
 
 def make_listing(**kwargs) -> UnifiedListing:
@@ -331,3 +333,185 @@ def test_deal_logger_writes_daily_log_and_csv(tmp_path) -> None:
     assert rows[0]["price"] == "1850000"
     assert rows[0]["seller_name"] == "TokoBarokah"
     assert rows[0]["unique_key"] == "olx:123"
+
+
+# ---------------------------------------------------------------------------
+# OLX / Tokopedia parsing + public (no-login) browser search
+# ---------------------------------------------------------------------------
+
+
+def test_olx_to_listing_parses_price_dict_and_fields() -> None:
+    listing = OlxScraper._to_listing(
+        {
+            "id": 987,
+            "title": "ThinkPad T480 i5 RAM 16GB SSD 512",
+            "price": {"value": 2750000},
+            "seller": {"name": "TokoSejuk"},
+            "location": {"name": "Purwokerto"},
+            "url": "https://www.olx.co.id/item/987",
+            "description": "Mulus, semua normal",
+        }
+    )
+
+    assert listing is not None
+    assert listing.platform == "olx"
+    assert listing.item_id == "987"
+    assert listing.title == "ThinkPad T480 i5 RAM 16GB SSD 512"
+    assert listing.price == 2750000
+    assert listing.seller_name == "TokoSejuk"
+    assert listing.location == "Purwokerto"
+    assert listing.url == "https://www.olx.co.id/item/987"
+    assert listing.unique_key == "olx:987"
+
+
+def test_olx_to_listing_parses_string_price_and_rejects_incomplete() -> None:
+    listing = OlxScraper._to_listing(
+        {"id": "988", "title": "Lenovo X280", "price": "Rp 2.100.000"}
+    )
+    assert listing is not None
+    assert listing.price == 2100000
+    assert listing.url == "https://www.olx.co.id/item/988"
+
+    assert OlxScraper._to_listing({"title": "no id"}) is None
+    assert OlxScraper._to_listing({"id": "1"}) is None
+
+
+def test_tokopedia_to_listing_parses_string_price_and_fields() -> None:
+    listing = TokopediaScraper._to_listing(
+        {
+            "id": "555",
+            "name": "ThinkPad X280 i5 RAM 8GB",
+            "price": "Rp2.100.000",
+            "shop": {"name": "LaptopMurah", "location": "Jakarta Utara"},
+            "uri": "https://www.tokopedia.com/shop/item/555",
+            "description": "Second, baterai sehat",
+        }
+    )
+
+    assert listing is not None
+    assert listing.platform == "tokopedia"
+    assert listing.item_id == "555"
+    assert listing.title == "ThinkPad X280 i5 RAM 8GB"
+    assert listing.price == 2100000
+    assert listing.seller_name == "LaptopMurah"
+    assert listing.location == "Jakarta Utara"
+    assert listing.unique_key == "tokopedia:555"
+
+
+def test_tokopedia_extract_products_handles_empty_payloads() -> None:
+    assert TokopediaScraper._extract_products(None) == []
+    assert TokopediaScraper._extract_products({}) == []
+    assert TokopediaScraper._extract_products({"data": None}) == []
+    assert TokopediaScraper._extract_products({"data": {"products": "x"}}) == []
+
+
+class _FakeResponse:
+    def __init__(self, payload: dict, url: str) -> None:
+        self._payload = payload
+        self.url = url
+
+    async def json(self) -> dict:
+        return self._payload
+
+
+class _PublicFakePage:
+    """Public search page: header carries Masuk/Daftar like the real sites."""
+
+    def __init__(self, payload: dict, response_url: str) -> None:
+        self._payload = payload
+        self._response_url = response_url
+        self.url = ""
+        self._handlers: list = []
+        self.visited_url = ""
+
+    def on(self, event: str, handler) -> None:
+        if event == "response":
+            self._handlers.append(handler)
+
+    async def goto(self, url: str, **kwargs) -> None:
+        self.visited_url = url
+        self.url = url
+        response = _FakeResponse(self._payload, self._response_url)
+        for handler in self._handlers:
+            await handler(response)
+
+    async def evaluate(self, script: str, arg=None) -> dict:
+        return self._payload
+
+    async def inner_text(self, selector: str, timeout: int = 0) -> str:
+        return "Masuk Daftar\nCari laptop bekas\nThinkPad T480 Rp2.750.000"
+
+    async def close(self) -> None:
+        return None
+
+
+class _FakeLock:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc) -> bool:
+        return False
+
+
+class _FakeBrowserManager:
+    def __init__(self, page: _PublicFakePage) -> None:
+        self._page = page
+        self.lock = _FakeLock()
+
+    async def acquire_page(self) -> _PublicFakePage:
+        return self._page
+
+
+@pytest.mark.asyncio
+async def test_olx_public_search_does_not_require_login() -> None:
+    page = _PublicFakePage(
+        {
+            "data": [
+                {
+                    "id": 987,
+                    "title": "ThinkPad T480",
+                    "price": {"value": 2750000},
+                    "seller": {"name": "TokoSejuk"},
+                    "location": {"name": "Purwokerto"},
+                    "url": "https://www.olx.co.id/item/987",
+                }
+            ]
+        },
+        "https://www.olx.co.id/api/relevance/v2/search?query=thinkpad",
+    )
+    scraper = OlxScraper(db=None, browser_manager=_FakeBrowserManager(page))
+
+    listings = await scraper.search("thinkpad t480", {})
+
+    assert len(listings) == 1
+    assert listings[0].item_id == "987"
+    assert listings[0].price == 2750000
+    assert "olx.co.id/items" in page.visited_url
+
+
+@pytest.mark.asyncio
+async def test_tokopedia_public_search_does_not_require_login() -> None:
+    page = _PublicFakePage(
+        {
+            "data": {
+                "products": [
+                    {
+                        "id": "555",
+                        "name": "ThinkPad X280",
+                        "price": "Rp2.100.000",
+                        "shop": {"name": "LaptopMurah", "location": "Jakarta"},
+                        "uri": "https://www.tokopedia.com/item/555",
+                    }
+                ]
+            }
+        },
+        "https://www.tokopedia.com/search?q=thinkpad",
+    )
+    scraper = TokopediaScraper(db=None, browser_manager=_FakeBrowserManager(page))
+
+    listings = await scraper.search("thinkpad x280", {})
+
+    assert len(listings) == 1
+    assert listings[0].item_id == "555"
+    assert listings[0].price == 2100000
+    assert "tokopedia.com/search" in page.visited_url

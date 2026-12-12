@@ -1,8 +1,9 @@
-"""OLX Indonesia scraper (authenticated browser, newest first).
+"""OLX Indonesia scraper (public browser search, newest first).
 
 Migrated from bare aiohttp: OLX serves an anti-bot HTML page to plain HTTP
 clients, so the JSON payload is captured from the network response of the
 shared Playwright persistent context (see scrapers/browser_manager.py).
+Search pages are public — no account login is required.
 """
 
 from __future__ import annotations
@@ -66,9 +67,9 @@ class OlxScraper(BaseScraper):
                 page.on("response", on_response)
                 await page.goto(page_url, wait_until="domcontentloaded", timeout=60000)
                 await asyncio.sleep(2)
-                await BrowserManager.assert_not_login_wall(
-                    page, "log in", "masuk", "sign in"
-                )
+                # Public search never needs an account: only treat a hard
+                # login redirect as a wall, never the header "Masuk" link.
+                await BrowserManager.assert_not_login_wall(page)
 
                 if payload is None:
                     # Fallback: fetch through the authenticated page context.

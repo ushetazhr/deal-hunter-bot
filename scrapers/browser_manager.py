@@ -40,16 +40,13 @@ class BrowserManager:
         except Exception as exc:  # Anti-detection is best-effort, never fatal.
             logger.debug("playwright-stealth not applied: %s", exc)
 
-    async def _ensure_context(self) -> BrowserContext:
-        if self._context is not None:
-            return self._context
-
+    async def _launch_context(self) -> BrowserContext:
         self.profile_dir.mkdir(parents=True, exist_ok=True)
         if self._playwright is None:
             self._playwright = await async_playwright().start()
 
         chromium = self._playwright.chromium
-        self._context = await chromium.launch_persistent_context(
+        context = await chromium.launch_persistent_context(
             user_data_dir=str(self.profile_dir),
             headless=True,
             locale="id-ID",
@@ -59,15 +56,42 @@ class BrowserManager:
                 "--no-sandbox",
             ],
         )
-        await self._context.add_init_script(
+        await context.add_init_script(
             "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
         )
+        return context
+
+    async def _ensure_context(self) -> BrowserContext:
+        if self._context is not None:
+            return self._context
+        self._context = await self._launch_context()
         return self._context
 
+    async def _drop_dead_context(self) -> None:
+        """Forget a dead persistent context so the next acquire relaunches it."""
+        context, self._context = self._context, None
+        if context is not None:
+            try:
+                await context.close()
+            except Exception:
+                pass
+
     async def acquire_page(self) -> Page:
-        """Create a page inside the shared context (call inside ``lock``)."""
+        """Create a page inside the shared context (call inside ``lock``).
+
+        Self-healing: if the cached context died (Chromium closed/crashed),
+        drop it and relaunch once instead of failing every later scan.
+        """
         context = await self._ensure_context()
-        page = await context.new_page()
+        try:
+            page = await context.new_page()
+        except Exception as exc:
+            if "Target page, context or browser has been closed" not in str(exc):
+                raise
+            logger.warning("Browser context died; relaunching persistent context")
+            await self._drop_dead_context()
+            context = await self._ensure_context()
+            page = await context.new_page()
         await self._apply_stealth(page)
         return page
 

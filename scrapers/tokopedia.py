@@ -1,8 +1,9 @@
-"""Tokopedia scraper (authenticated browser, newest-first ordering).
+"""Tokopedia scraper (public browser search, newest-first ordering).
 
 Migrated from bare aiohttp: Tokopedia blocks plain HTTP clients with 403
 anti-bot pages, so the JSON payload is captured from the network response
 of the shared Playwright persistent context (scrapers/browser_manager.py).
+Search pages are public — no account login is required.
 Responses are parsed defensively so API shape changes degrade to an empty
 result instead of a crash.
 """
@@ -74,9 +75,9 @@ class TokopediaScraper(BaseScraper):
                 page.on("response", on_response)
                 await page.goto(page_url, wait_until="networkidle", timeout=60000)
                 await asyncio.sleep(2)
-                await BrowserManager.assert_not_login_wall(
-                    page, "log in", "masuk", "sign in"
-                )
+                # Public search never needs an account: only treat a hard
+                # login redirect as a wall, never the header "Masuk" link.
+                await BrowserManager.assert_not_login_wall(page)
 
                 if payload is None:
                     # Fallback: fetch through the authenticated page context.

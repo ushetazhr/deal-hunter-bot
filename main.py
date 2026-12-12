@@ -11,6 +11,7 @@ import logging
 import os
 import signal
 import sys
+import time
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -93,9 +94,13 @@ class DealHunterApp:
 
     async def scan_once(self) -> None:
         """Run one full sweep across every active rule and platform."""
+        cycle_started = time.monotonic()
         blocked = await self.db.get_blocked_seller_keys()
         rules = await self.db.list_rules(active_only=True)
         bot = self.telegram_app.bot
+        logger.info("Scan cycle started (%d active rule(s))", len(rules))
+        found_total = 0
+        new_total = 0
 
         for rule in rules:
             rule_id = int(rule["id"])
@@ -109,6 +114,8 @@ class DealHunterApp:
                     continue
 
                 for keyword in keywords:
+                    logger.info("Scanning %s for %r", platform_name, keyword)
+                    search_started = time.monotonic()
                     try:
                         listings = await scraper.search(keyword, rule)
                     except AuthExpiredError as exc:
@@ -122,10 +129,19 @@ class DealHunterApp:
                         await scraper.record_health("ERROR", str(exc))
                         continue
 
+                    found_total += len(listings)
+                    logger.info(
+                        "%s %r: %d listing(s) in %.1fs",
+                        platform_name,
+                        keyword,
+                        len(listings),
+                        time.monotonic() - search_started,
+                    )
                     for listing in listings:
                         if not evaluate_listing(listing, rule, blocked):
                             continue
                         if await self.db.add_listing(listing, rule):
+                            new_total += 1
                             self.deal_logger.log_discovery(listing, rule_name)
                             await send_deal_alert(
                                 bot=self.telegram_app.bot,
@@ -134,6 +150,13 @@ class DealHunterApp:
                                 rule_name=rule_name,
                                 rule_id=rule_id,
                             )
+
+        logger.info(
+            "Scan cycle finished: %d found, %d new in %.1fs",
+            found_total,
+            new_total,
+            time.monotonic() - cycle_started,
+        )
 
     async def run(self) -> None:
         await self.db.init()
