@@ -1,0 +1,11 @@
+.env
+browser_profiles/*
+!browser_profiles/.gitkeep
+logs/*
+!logs/.gitkeep
+__pycache__/
+.pytest_cache/
+*.db
+*.sqlite3
+.venv/
+*.pyc
