@@ -72,6 +72,7 @@ class DealHunterApp:
 
     async def _notify_auth_expired(self, bot, platform: str, error: str) -> None:
         """Silent Telegram alert, at most once per hour per platform."""
+        import html as _html
         import time
 
         now = time.monotonic()
@@ -79,14 +80,17 @@ class DealHunterApp:
         if now - last < 3600:
             return
         self._auth_notified_at[platform] = now
+        label = _html.escape(str(platform).title())
+        detail = _html.escape((error or "")[:200])
         try:
             await bot.send_message(
                 chat_id=self.chat_id,
                 text=(
-                    f"⚠️ Sesi browser {platform} kedaluwarsa (AUTH_EXPIRED).\n"
-                    f"Jalankan login_setup.py lalu restart bot.\n"
-                    f"Detail: {error[:200]}"
+                    f"🔐 <b>Sesi {label} kedaluwarsa</b>\n"
+                    "<blockquote>Jalankan <code>login_setup.py</code> lalu restart bot.</blockquote>\n"
+                    f"<i>{detail}</i>"
                 ),
+                parse_mode="HTML",
                 disable_notification=True,
             )
         except Exception as exc:
