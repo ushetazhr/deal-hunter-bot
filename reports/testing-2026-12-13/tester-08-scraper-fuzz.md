@@ -7,7 +7,7 @@
 | Proyek | `deal-hunter-bot` |
 | Mode | **OFFLINE penuh** — tidak ada browser nyata, tidak ada network ke marketplace. Semua input adalah fixture HTML/JSON buatan; `search()` dijalankan dengan objek page/browser palsu (pola `FakePage/FakeLock/FakeBrowserManager` dari `tests/test_scrapers_browser.py`). `BrowserManager` asli tidak pernah di-launch (PID 3440 bot live & browser Playwright-nya tidak disentuh). |
 | Interpreter | `.venv/Scripts/python.exe` (Python 3.13.14) |
-| Probe | `scratch/tester08_fuzz.py` + `scratch/tester08_fuzz2.py` (di `$TMPDIR` = `C:/Users/.../hermes/cache/scratch/`) |
+| Probe | `scratch/tester08_fuzz.py` + `scratch/tester08_fuzz2.py` (di `$TMPDIR`) |
 | Kode sumber | **Tidak diedit, tidak di-commit.** Laporan ini satu-satunya artefak proyek yang ditulis. |
 
 ## Verdict ringkas
