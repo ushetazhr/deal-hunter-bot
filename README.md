@@ -8,9 +8,21 @@ Spec lengkap ada di `BUILD_SPEC.md` (sumber kebenaran §1–§8).
 
 ## Status
 
-Scaffold kode selesai dan terverifikasi: 33 unit test lulus, semua modul
-import bersih, `py_compile` nol error. Belum pernah dijalankan end-to-end
-dengan kredensial Telegram asli.
+Scaffold kode selesai dan terverifikasi: suite test lulus, semua modul
+import bersih, `py_compile` nol error.
+
+## Deploy di VPS
+
+Bot disiapkan untuk jalan terus-menerus di VPS: auto-start saat boot dan
+auto-restart saat crash. Panduan lengkapnya di `deploy/README.md`:
+systemd (Linux, direkomendasikan), PM2, atau cron watchdog.
+
+Bot tetap bot yang sama (token Telegram sama) — hanya ada satu instance
+aktif. Login Telegram lewat `.env` di server (`TELEGRAM_BOT_TOKEN` +
+`TELEGRAM_CHAT_ID`, lihat `.env.example`; file `.env` asli **tidak pernah**
+di-commit ke GitHub), dan login browser (Facebook/Threads/Shopee) sekali
+lewat `login_setup.py` di server (VNC/RDP) atau dengan menyalin profil
+`browser_profiles/meta_session` yang sudah login.
 
 ## Setup
 

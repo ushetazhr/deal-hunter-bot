@@ -1,0 +1,6 @@
+# Normalize line endings: text files LF in repo, shell scripts LF on checkout.
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.sh text eol=lf
+*.py text eol=lf
+*.md text eol=lf

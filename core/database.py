@@ -34,6 +34,8 @@ CREATE TABLE IF NOT EXISTS listings (
     location TEXT,
     seller_name TEXT,
     url TEXT,
+    image_url TEXT DEFAULT '',
+    raw_description TEXT DEFAULT '',
     discovered_at TEXT
 );
 
@@ -50,6 +52,18 @@ CREATE TABLE IF NOT EXISTS worker_health (
     last_error TEXT,
     items_found_total INTEGER DEFAULT 0
 );
+
+CREATE INDEX IF NOT EXISTS idx_listings_discovered_at
+    ON listings(discovered_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_listings_platform_discovered
+    ON listings(platform, discovered_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_listings_rule_discovered
+    ON listings(rule_id, discovered_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_listings_price
+    ON listings(price);
 """
 
 DEFAULT_RULE_NAME = "Samsung S22+ Under 2Jt"
@@ -105,8 +119,21 @@ class Database:
         self._conn = await aiosqlite.connect(str(self.path))
         self._conn.row_factory = aiosqlite.Row
         await self._conn.executescript(SCHEMA)
+        await self._migrate_listings_columns()
         await self._conn.commit()
         await self._seed_default_rule()
+
+    async def _migrate_listings_columns(self) -> None:
+        """Idempotent: older DBs lack image_url/raw_description columns."""
+        conn = self._connection()
+        cursor = await conn.execute("PRAGMA table_info(listings)")
+        rows = await cursor.fetchall()
+        existing = {str(row[1]) for row in rows}
+        for column in ("image_url", "raw_description"):
+            if column not in existing:
+                await conn.execute(
+                    f"ALTER TABLE listings ADD COLUMN {column} TEXT DEFAULT ''"
+                )
 
     async def close(self) -> None:
         if self._conn is not None:
@@ -250,8 +277,8 @@ class Database:
                 """
                 INSERT INTO listings (unique_key, platform, rule_id, rule_name,
                                       title, price, location, seller_name, url,
-                                      discovered_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                      image_url, raw_description, discovered_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     listing.unique_key,
@@ -263,6 +290,8 @@ class Database:
                     listing.location,
                     listing.seller_name,
                     listing.url,
+                    str(listing.image_url or ""),
+                    str(listing.raw_description or ""),
                     _utc_now(),
                 ),
             )

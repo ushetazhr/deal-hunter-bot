@@ -1,10 +1,11 @@
-"""One-off preview sender for the new Telegram format (no polling, no DB writes).
+"""One-off preview sender for the Telegram format (no polling, no DB writes).
 
 Reads TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID from the project .env, registers
 the BotFather command menu, then sends:
   1. the /start menu (HELP_TEXT + inline main-menu keyboard)
-  2. a sample deal card with photo (clearly marked as preview data)
-  3. a sample deal card without photo (text only)
+  2. the help "target" page, "filter" page and the /filter menu
+  3. a sample deal card with photo + condition summary (clearly marked preview)
+  4. a sample deal card without photo (text only)
 
 Uses Bot.send_* directly so the running bot's polling is untouched.
 """
@@ -21,7 +22,16 @@ sys.path.insert(0, str(BASE_DIR))
 from dotenv import load_dotenv  # noqa: E402
 from telegram import Bot  # noqa: E402
 
-from bot.c2_handlers import BOT_COMMANDS, HELP_TEXT, build_main_menu_keyboard  # noqa: E402
+from bot.c2_handlers import (
+    BOT_COMMANDS,
+    HELP_PAGES,
+    HELP_TEXT,
+    _filter_state,
+    build_filter_keyboard,
+    build_help_keyboard,
+    build_main_menu_keyboard,
+    render_filter_page,
+)  # noqa: E402
 from bot.alerts import send_deal_alert  # noqa: E402
 from scrapers.base import UnifiedListing  # noqa: E402
 
@@ -52,6 +62,32 @@ async def main() -> None:
     )
     print("menu /start terkirim")
 
+    # 2b) Help pages + live /filter menu (default state, no polling).
+    fake_ctx = type(
+        "Ctx",
+        (),
+        {
+            "user_data": {},
+            "application": type("App", (), {"bot_data": {}})(),
+        },
+    )()
+    state = _filter_state(fake_ctx, chat_id)  # type: ignore[arg-type]
+    for page in ("target", "filter"):
+        await bot.send_message(
+            chat_id=chat_id,
+            text=HELP_PAGES[page],
+            parse_mode="HTML",
+            reply_markup=build_help_keyboard(),
+        )
+        print(f"help:{page} terkirim")
+    await bot.send_message(
+        chat_id=chat_id,
+        text=render_filter_page(state),
+        parse_mode="HTML",
+        reply_markup=build_filter_keyboard(state),
+    )
+    print("menu /filter terkirim")
+
     # 3) Sample deal card WITH photo (picsum placeholder, marked preview).
     photo_listing = UnifiedListing(
         item_id="preview-photo",
@@ -61,7 +97,10 @@ async def main() -> None:
         url="https://example.com/deal-hunter/preview",
         seller_name="TokoPreview",
         location="Purwokerto",
-        raw_description="Contoh kartu deal dengan foto",
+        raw_description=(
+            "Samsung S22+ mulus sein, baterai 92%, minus lecet tipis di frame, "
+            "ex inter, garansi toko 1 bulan, dus ada"
+        ),
         image_url="https://picsum.photos/640/420",
     )
     await send_deal_alert(
@@ -83,7 +122,7 @@ async def main() -> None:
         url="https://example.com/deal-hunter/preview-text",
         seller_name="TokoPreview",
         location="Jakarta",
-        raw_description="Contoh kartu deal tanpa foto",
+        raw_description="Resmi SEIN, no minus, fullset, garansi Poco masih 6 bulan",
         image_url="",
     )
     await send_deal_alert(

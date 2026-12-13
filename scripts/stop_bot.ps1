@@ -6,7 +6,41 @@
 [CmdletBinding()]
 param()
 
-$ErrorActionPreference = "Stop"
+$ErrorActionPreference = 'Stop'
+
+# --- Safety: verify the recorded PID really is THIS bot before killing ---
+# A stale logs\bot.pid must never cause us to kill an unrelated python
+# process whose PID was reused (TESTER-11 M-7). We require the command line
+# to reference this repo's main.py.
+function Test-IsDealHunterBot {
+    param([int]$ProcessId)
+    try {
+        $proc = Get-CimInstance Win32_Process -Filter "ProcessId = $ProcessId" -ErrorAction Stop
+    } catch {
+        return $false
+    }
+    if ($null -eq $proc) { return $false }
+    $exePath = [string]$proc.ExecutablePath
+    if ([string]::IsNullOrEmpty($exePath)) { $exePath = '' }
+    $name = [System.IO.Path]::GetFileName($exePath)
+    if ($name -notin @('python.exe', 'pythonw.exe', 'python3.exe', '')) {
+        # pythonw3.13.exe / any python* variant is fine; anything else is not.
+        if ($name -notlike 'python*') { return $false }
+    }
+    $cmd = [string]$proc.CommandLine
+    if ($cmd -notmatch 'main\.py') { return $false }
+    # Verify the script path belongs to this repo. $PSScriptRoot is unreliable
+    # from git-bash launchers (may be empty or MSYS-style), so compare the
+    # repo's main.py path (native + MSYS forms) against the command line.
+    $repoDir = Split-Path -Parent $PSScriptRoot
+    if ([string]::IsNullOrEmpty($repoDir)) {
+        $repoDir = Join-Path (Get-Location).Path '20261212_deal-hunter-bot'
+    }
+    $mainPyNative = Join-Path $repoDir 'main.py'
+    $mainPyMsys = $mainPyNative -replace '^([a-zA-Z]):', '/$1'
+    $mainPyMsys = $mainPyMsys -replace '\\', '/'
+    return ($cmd -match [regex]::Escape($mainPyNative)) -or ($cmd -match [regex]::Escape($mainPyMsys))
+}
 
 $ProjectDir = Split-Path -Parent $PSScriptRoot
 $PidFile = Join-Path $ProjectDir "logs\bot.pid"
@@ -58,6 +92,15 @@ $pidValue = [int]$stored
 $proc = Get-Process -Id $pidValue -ErrorAction SilentlyContinue
 if ($null -eq $proc) {
     Write-Host "Process $pidValue is not running; removing stale PID file."
+    Remove-Item $PidFile -Force
+    exit 0
+}
+
+# Safety gate (M-7): refuse to kill when the recorded PID is not verified
+# as this bot (stale PID file / PID reuse). The bot is left untouched and
+# the PID file is removed so a later start is not blocked by a phantom.
+if (-not (Test-IsDealHunterBot -ProcessId $pidValue)) {
+    Write-Warning "PID $pidValue does not look like this bot (command line check failed); NOT killing it. Removing stale PID file."
     Remove-Item $PidFile -Force
     exit 0
 }

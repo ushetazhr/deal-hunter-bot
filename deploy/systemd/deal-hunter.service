@@ -1,0 +1,30 @@
+[Unit]
+Description=Deal Hunter Bot - Indonesian marketplace deal monitor (Telegram)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Change to the user that owns the bot checkout on the VPS.
+User=dealhunter
+Group=dealhunter
+# SET THIS to the absolute path of the bot checkout on the VPS.
+WorkingDirectory=/opt/deal-hunter-bot
+# Use the venv python (not system python3). main.py loads .env itself.
+ExecStart=/opt/deal-hunter-bot/.venv/bin/python main.py
+# Restart on crash / exit code, with backoff. systemd holds the retry
+# state, so a crash loop backs off instead of hammering Telegram.
+Restart=on-failure
+RestartSec=10
+# Give Playwright browsers time to shut down cleanly on stop.
+TimeoutStopSec=30
+KillMode=control-group
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=deal-hunter
+# Logrotate-friendly: never grow the journal unboundedly is a host policy;
+# the app also writes logs/app_*.log, rotate those with deploy/logrotate.
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

@@ -73,13 +73,34 @@ class OlxScraper(BaseScraper):
 
                 if payload is None:
                     # Fallback: fetch through the authenticated page context.
-                    payload = await page.evaluate(
-                        """async (u) => {
-                            const r = await fetch(u, {credentials: 'include'});
-                            return r.json();
-                        }""",
-                        api_url,
-                    )
+                    # r.json() on an anti-bot HTML page ("<!DOCTYPE ...")
+                    # throws a raw SyntaxError; degrade to a blocked state
+                    # with a clear reason instead of crashing the search.
+                    try:
+                        payload = await page.evaluate(
+                            """async (u) => {
+                                const r = await fetch(u, {credentials: 'include'});
+                                return r.status === 200 ? await r.json() : null;
+                            }""",
+                            api_url,
+                        )
+                    except Exception as exc:  # noqa: BLE001 - HTML anti-bot page
+                        logger.warning(
+                            "OLX API fallback returned non-JSON (bot wall?) for %r: %s",
+                            keyword,
+                            exc,
+                        )
+                        await self.record_health(
+                            "BLOCKED",
+                            "OLX API returned non-JSON (possible bot wall/challenge)",
+                        )
+                        return []
+                    if payload is None:
+                        await self.record_health(
+                            "BLOCKED",
+                            "OLX API returned non-JSON (possible bot wall/challenge)",
+                        )
+                        return []
             except AuthExpiredError as exc:
                 await self.record_health("AUTH_EXPIRED", str(exc))
                 raise

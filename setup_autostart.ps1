@@ -2,8 +2,8 @@
 #
 # Registers a Windows Task Scheduler task that launches
 # .venv\Scripts\pythonw.exe main.py from this project directory.
-# Task runs at logon (and can be started manually), auto-restarts on
-# failure, and keeps running until stopped via -Action Stop/Restart.
+# Task runs at startup (and logon), auto-restarts on failure, and keeps
+# running until stopped via -Action Stop/Restart.
 #
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File .\setup_autostart.ps1 [-Action Install|Start|Stop|Restart|Status|Uninstall]
@@ -38,8 +38,19 @@ function Assert-Prerequisites {
 function Install-Task {
     Assert-Prerequisites
 
-    $action = New-ScheduledTaskAction -Execute $PythonW -Argument $MainPy -WorkingDirectory $ProjectDir
-    $trigger = New-ScheduledTaskTrigger -AtLogOn
+    # Quote the script path: an unquoted spaced path (e.g. under
+    # "<user-profile>\...") would be split by Task Scheduler.
+    $action = New-ScheduledTaskAction -Execute $PythonW -Argument "`"$MainPy`"" -WorkingDirectory $ProjectDir
+    # AtStartup = boot (even before any logon); AtLogOn covers the normal
+    # user session. MultipleInstances IgnoreNew prevents a duplicate if
+    # both triggers fire close together. NOTE: AtStartup runs as SYSTEM,
+    # so the bot's file access (DB/logs/browser profiles) uses the system
+    # profile - for the per-user interactive profile, prefer AtLogOn only
+    # and remove the AtStartup trigger below.
+    $triggers = @(
+        (New-ScheduledTaskTrigger -AtStartup),
+        (New-ScheduledTaskTrigger -AtLogOn)
+    )
     $settings = New-ScheduledTaskSettingsSet `
         -AllowStartIfOnBatteries `
         -DontStopIfGoingOnBatteries `
@@ -56,11 +67,11 @@ function Install-Task {
     Register-ScheduledTask `
         -TaskName $TaskName `
         -Action $action `
-        -Trigger $trigger `
+        -Trigger $triggers `
         -Settings $settings `
         -Description "Deal Hunter Bot - marketplace deal monitor (pythonw main.py)" | Out-Null
 
-    Write-Host "Task '$TaskName' registered (runs at logon, auto-restarts on failure)."
+    Write-Host "Task '$TaskName' registered (runs at startup/logon, auto-restarts on failure)."
     Start-Task
 }
 

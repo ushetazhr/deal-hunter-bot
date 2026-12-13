@@ -111,7 +111,16 @@ class BrowserManager:
 
     @staticmethod
     async def assert_not_login_wall(page: Page, *markers: str) -> None:
-        """Raise AuthExpiredError when the page is a login/checkpoint wall."""
+        """Raise AuthExpiredError when the page is a login/checkpoint wall.
+
+        Hard signals (URL path / page title) are conclusive on their own.
+        Bare body text is only a weak signal: marketplace headers always
+        contain a "Masuk" / "Log in" link, which previously produced
+        false-positive AUTH_EXPIRED states on healthy search pages.
+        Body text therefore counts only when it looks like an actual
+        login form (password field) or a standalone login prompt, never
+        a lone header link. ``markers`` are kept for call-site compat.
+        """
         url = (page.url or "").lower()
         wall_markers = (
             "/login",
@@ -123,13 +132,43 @@ class BrowserManager:
         if any(marker in url for marker in wall_markers):
             raise AuthExpiredError(f"Login wall detected at {page.url}")
 
-        if markers:
+        title = ""
+        try:
+            title = (await page.title()).lower()
+        except Exception:
+            title = ""
+        if title and (
+            "log in" in title or "masuk" in title or "sign in" in title
+        ):
+            raise AuthExpiredError("Login wall content detected")
+
+        text = ""
+        try:
+            # Cheap text probe; failures here are not fatal.
+            text = await page.inner_text("body", timeout=3000)
+        except Exception:
             text = ""
-            try:
-                # Cheap text probe; failures here are not fatal.
-                text = await page.inner_text("body", timeout=3000)
-            except Exception:
-                text = ""
-            lowered = text.lower()
-            if any(marker.lower() in lowered for marker in markers):
+        lowered = text.lower()
+        # A real wall shows a password field or an imperative login prompt
+        # ("please log in to continue", "masuk untuk melanjutkan"); a
+        # one-word header link ("Masuk", "Log in") in an otherwise normal
+        # page must not trip this. Body text therefore counts only with a
+        # strong prompt phrase or a password field, never a lone marker.
+        if markers:
+            if "password" in lowered or "kata sandi" in lowered:
+                raise AuthExpiredError("Login wall content detected")
+            strong_phrases = (
+                "log in to continue",
+                "please log in",
+                "please sign in",
+                "sign in to continue",
+                "must log in",
+                "you need to log in",
+                "log in to facebook",
+                "masuk untuk melanjutkan",
+                "login untuk melanjutkan",
+                "silakan masuk",
+                "anda harus masuk",
+            )
+            if any(phrase in lowered for phrase in strong_phrases):
                 raise AuthExpiredError("Login wall content detected")

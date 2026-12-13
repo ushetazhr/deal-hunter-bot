@@ -1,0 +1,9 @@
+/opt/deal-hunter-bot/logs/*.log /opt/deal-hunter-bot/logs/*.csv {
+    daily
+    rotate 14
+    compress
+    missingok
+    notifempty
+    copytruncate
+    su root root
+}

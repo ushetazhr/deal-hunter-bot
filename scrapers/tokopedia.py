@@ -73,7 +73,20 @@ class TokopediaScraper(BaseScraper):
                             payload = data
 
                 page.on("response", on_response)
-                await page.goto(page_url, wait_until="networkidle", timeout=60000)
+                # domcontentloaded, not networkidle: the fulfil-then-stream
+                # search page rarely goes fully idle, and a transient
+                # ERR_HTTP2_PROTOCOL_ERROR should be retried once inline
+                # instead of failing the whole scan cycle.
+                try:
+                    await page.goto(page_url, wait_until="domcontentloaded", timeout=60000)
+                except Exception as exc:  # noqa: BLE001 - transient nav error, retry once
+                    if "ERR_HTTP2_PROTOCOL_ERROR" not in str(exc) and "ERR_" not in str(exc):
+                        raise
+                    logger.warning(
+                        "Tokopedia navigation failed (%s); retrying once", exc
+                    )
+                    await asyncio.sleep(1)
+                    await page.goto(page_url, wait_until="domcontentloaded", timeout=60000)
                 await asyncio.sleep(2)
                 # Public search never needs an account: only treat a hard
                 # login redirect as a wall, never the header "Masuk" link.

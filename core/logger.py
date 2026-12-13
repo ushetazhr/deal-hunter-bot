@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import logging
+import math
 from datetime import datetime
 from pathlib import Path
 
@@ -24,8 +25,18 @@ _CSV_HEADERS = [
 
 
 def format_rupiah(amount: int) -> str:
-    """Format an integer amount as ``Rp1.850.000`` (Indonesian grouping)."""
-    return "Rp" + f"{int(amount):,}".replace(",", ".")
+    """Format an integer amount as ``Rp1.850.000`` (Indonesian grouping).
+
+    Fail-soft: numeric strings are coerced, and None / NaN / Inf / bools /
+    other garbage render as ``Rp0`` instead of raising (TESTER-04 F-3).
+    """
+    try:
+        value = int(amount)  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
+        return "Rp0"
+    if isinstance(amount, float) and not math.isfinite(amount):
+        return "Rp0"
+    return "Rp" + f"{value:,}".replace(",", ".")
 
 
 class DealLogger:

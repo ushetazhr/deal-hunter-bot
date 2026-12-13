@@ -305,9 +305,11 @@ async def test_send_deal_alert_text_only_when_no_image() -> None:
 
 def test_help_text_grouped_and_balanced() -> None:
     text = c2.HELP_TEXT
+    all_pages = "\n".join(c2.HELP_PAGES.values())
 
-    for token in ("/watch", "/list", "/status", "/log", "/export", "/blacklist"):
-        assert token in text
+    for token in ("/watch", "/list", "/status", "/log", "/export", "/blacklist", "/filter"):
+        assert token in all_pages
+    assert "/watch" in text
     assert "🎯" in text and "📊" in text
     assert text.count("<b>") == text.count("</b>")
     assert text.count("<blockquote>") == text.count("</blockquote>")
@@ -328,6 +330,7 @@ def test_bot_commands_cover_all_handlers() -> None:
         "export",
         "blacklist",
         "status",
+        "filter",
     }
     for cmd in c2.BOT_COMMANDS:
         assert cmd.description.strip()
@@ -366,6 +369,7 @@ def test_build_application_registers_commands_and_menu_callback() -> None:
         "export",
         "blacklist",
         "status",
+        "filter",
     } <= commands
     assert any("menu" in p for p in patterns)
 
@@ -394,7 +398,7 @@ async def test_start_and_help_show_main_menu_keyboard() -> None:
 def test_main_menu_keyboard_structure() -> None:
     kb = c2.build_main_menu_keyboard()
     datas = keyboard_callback_data(kb)
-    assert {"menu:list", "menu:status", "menu:log", "menu:help"} <= set(datas)
+    assert {"menu:list", "menu:status", "menu:log", "menu:filter", "help:data"} <= set(datas)
     assert all(len(d.encode("utf-8")) <= 64 for d in datas)
 
 
